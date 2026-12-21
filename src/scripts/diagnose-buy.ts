@@ -15,7 +15,14 @@ function report(result: UnsettledPurchasePresence): void {
   console.log(`Read-only buy preflight completed: lottoRound=${result.lottoRound}, pensionRound=${result.pensionRound}, lottoUnsettled=${result.lottoUnsettled}, pensionUnsettled=${result.pensionUnsettled}`);
 }
 
-if (process.env.BUY_CHECK_SCREENS === 'true') {
+if (process.env.BUY_CHECK_PENSION_SELECTION === 'true') {
+  const config = await loadConfig();
+  const { week, pensionRound } = getWeekContext();
+  await new BrowserDhlotteryProvider().diagnosePensionSelection({
+    username, password, week, pensionRound, pensionMode: config.pension.mode,
+    lottoTickets: [], pensionTickets: resolvePensionTickets(config.pension, `${week}:live`),
+  });
+} else if (process.env.BUY_CHECK_SCREENS === 'true') {
   const config = await loadConfig();
   const { week } = getWeekContext();
   await new BrowserDhlotteryProvider().smoke({

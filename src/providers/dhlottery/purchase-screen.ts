@@ -77,24 +77,39 @@ async function checkLottoAlert(frame: Frame): Promise<void> {
   }
 }
 
-export async function buyPensionOnScreen(
-  frame: Frame,
-  ticket: PensionTicket,
-  round: number,
-  stage: (value: PurchaseStage) => void,
-  allowConfirmation: (allow: boolean) => void,
-  checkDialog: () => void,
-): Promise<string> {
-  stage('selection');
+export type PensionSelection = { mode: 'fixed'; ticket: PensionTicket } | { mode: 'random'; group: number };
+
+export async function selectPensionTicket(
+  frame: Frame, selection: PensionSelection, round: number, checkDialog: () => void,
+): Promise<PensionTicket> {
   await checkPensionRound(frame, round);
-  await frame.locator(`.jogroup.num${ticket.group}`).click({ timeout: STEP_TIMEOUT });
+  const requestedGroup = selection.mode === 'fixed' ? selection.ticket.group : selection.group;
+  await frame.locator(`.jogroup.num${requestedGroup}`).click({ timeout: STEP_TIMEOUT });
   await frame.waitForFunction((group: number) => (document.querySelector('#classnum') as HTMLInputElement | null)?.value === String(group),
-    ticket.group, { timeout: STEP_TIMEOUT });
-  for (const [index, digit] of Array.from(ticket.number).entries()) {
-    await frame.locator(`.lotto720_select_number_wrapper .numsgroup.num${digit}`).click({ timeout: STEP_TIMEOUT });
-    await frame.waitForFunction(({ slot, value }) => (document.querySelector(`#num${slot}`) as HTMLInputElement | null)?.value === value,
-      { slot: index + 1, value: digit }, { timeout: STEP_TIMEOUT });
+    requestedGroup, { timeout: STEP_TIMEOUT });
+  let ticket: PensionTicket;
+  if (selection.mode === 'random') {
+    // The site selects an available number for the chosen single group.
+    await frame.locator('.lotto720_btn_auto_number').click({ timeout: STEP_TIMEOUT });
+    await frame.waitForFunction(() => (document.querySelector('#auto_process') as HTMLInputElement | null)?.value === 'Y',
+      null, { timeout: STEP_TIMEOUT });
     checkDialog();
+    const automatic = await frame.evaluate(() => {
+      const value = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value ?? '';
+      return { group: value('classnum'), number: value('selnum'), set: value('set_type'), type: value('buytype') };
+    });
+    if (!/^[1-5]$/.test(automatic.group) || !/^\d{6}$/.test(automatic.number) || automatic.set !== 'S' || automatic.type !== 'A') {
+      throw new Error('Pension automatic selection did not return a valid single ticket');
+    }
+    ticket = { group: Number(automatic.group), number: automatic.number };
+  } else {
+    ticket = selection.ticket;
+    for (const [index, digit] of Array.from(ticket.number).entries()) {
+      await frame.locator(`.lotto720_select_number_wrapper .numsgroup.num${digit}`).click({ timeout: STEP_TIMEOUT });
+      await frame.waitForFunction(({ slot, value }) => (document.querySelector(`#num${slot}`) as HTMLInputElement | null)?.value === value,
+        { slot: index + 1, value: digit }, { timeout: STEP_TIMEOUT });
+      checkDialog();
+    }
   }
   await frame.locator('.lotto720_btn_confirm_number').click({ timeout: STEP_TIMEOUT });
   await frame.waitForFunction(() => {
@@ -104,6 +119,19 @@ export async function buyPensionOnScreen(
   }, null, { timeout: STEP_TIMEOUT });
   checkDialog();
   await checkPensionSelection(frame, ticket);
+  return ticket;
+}
+
+export async function buyPensionOnScreen(
+  frame: Frame,
+  selection: PensionSelection,
+  round: number,
+  stage: (value: PurchaseStage) => void,
+  allowConfirmation: (allow: boolean) => void,
+  checkDialog: () => void,
+): Promise<{ receiptId: string; ticket: PensionTicket }> {
+  stage('selection');
+  const ticket = await selectPensionTicket(frame, selection, round, checkDialog);
 
   stage('confirmation');
   const confirm = frame.locator('#lotto720_popup_confirm .btn_blue');
@@ -137,7 +165,7 @@ export async function buyPensionOnScreen(
     || receipt.ticket.replace(/\s/g, '') !== `${ticket.group}조${ticket.number}`) {
     throw new Error('Pension receipt does not confirm the requested ticket');
   }
-  return receipt.id;
+  return { receiptId: receipt.id, ticket };
 }
 
 async function checkPensionRound(frame: Frame, round: number): Promise<void> {
@@ -147,13 +175,16 @@ async function checkPensionRound(frame: Frame, round: number): Promise<void> {
 }
 
 async function checkPensionSelection(frame: Frame, ticket: PensionTicket): Promise<void> {
+  if (await frame.locator('#lotto720_popup_recomand').isVisible()) {
+    throw new Error('Pension selected number is already sold; no recommended number will be selected');
+  }
   const selection = await frame.evaluate(() => {
     const value = (selector: string) => (document.querySelector(selector) as HTMLInputElement | null)?.value ?? '';
     return { ticket: value('#frm input[name="BUY_NO"]'), count: value('#frm input[name="BUY_CNT"]'), amount: value('#curpay') };
   });
-  if (selection.ticket !== `${ticket.group}${ticket.number}` || selection.count !== '1' || readAmount(selection.amount) !== TICKET_PRICE) {
-    throw new Error('Pension ticket or amount was not verified; no alternative number will be selected');
-  }
+  if (selection.ticket !== `${ticket.group}${ticket.number}`) throw new Error('Pension checkout number does not match the selected ticket');
+  if (selection.count !== '1') throw new Error('Pension checkout count was not verified');
+  if (readAmount(selection.amount) !== TICKET_PRICE) throw new Error('Pension checkout amount was not verified');
 }
 
 function ticketKey(ticket: number[]): string {

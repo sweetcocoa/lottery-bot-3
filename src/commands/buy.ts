@@ -90,6 +90,7 @@ export async function runBuyCommand(options: BuyOptions): Promise<PurchaseRecord
       week: week.week,
       lottoRound: week.lottoRound,
       pensionRound: week.pensionRound,
+      pensionMode: config.pension.mode,
       lottoTickets,
       pensionTickets,
     }, async (request) => {
@@ -111,6 +112,10 @@ export async function runBuyCommand(options: BuyOptions): Promise<PurchaseRecord
       return;
     }
     receipts = result.receipts;
+    if (pensionStatus === 'purchased') {
+      if (!result.pensionTicket) throw new Error('Confirmed pension ticket details are missing. Check account history before another run.');
+      recordPensionTickets = [result.pensionTicket];
+    }
   }
 
   const record = buildPurchaseRecord({

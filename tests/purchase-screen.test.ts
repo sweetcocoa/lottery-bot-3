@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { chromium, errors } from 'playwright';
-import { buyLottoOnScreen, buyPensionOnScreen } from '../src/providers/dhlottery/purchase-screen.ts';
+import { buyLottoOnScreen, buyPensionOnScreen, type PensionSelection } from '../src/providers/dhlottery/purchase-screen.ts';
 import { runPurchaseBatch } from '../src/providers/dhlottery/purchase-run.ts';
 import { openPurchaseIntro, withPurchaseWindow } from '../src/providers/dhlottery/purchase-window.ts';
 import { createBrowserSession, createHistorySession } from '../src/providers/dhlottery/session.ts';
 
 const numbers = [1, 3, 5, 7, 9, 11];
 const ticket = { group: 1, number: '012345' };
+const autoTicket = { group: 1, number: '987654' };
 
 test('pension intro retries navigation timeouts before clicking any purchase control', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -111,14 +112,17 @@ function lottoFixture(): string {
     </script>`;
 }
 
-function pensionFixture(outcome: 'closed' | 'number-only' | 'success' | 'wrong-price' | 'low-balance'): string {
+function pensionFixture(outcome: 'closed' | 'number-only' | 'success' | 'wrong-price' | 'low-balance' | 'sold-out' | 'automatic-all'): string {
   return `<meta charset="utf-8">
     <input id="ROUND" type="hidden" value="341"><input id="classnum" type="hidden">
     <button class="jogroup num1" onclick="document.querySelector('#classnum').value='1'">1</button>
+    <input id="selnum" type="hidden"><input id="auto_process" type="hidden"><input id="set_type" type="hidden"><input id="buytype" type="hidden">
+    <button class="lotto720_btn_auto_number" onclick="chooseAuto()">Auto</button>
     ${Array.from({ length: 6 }, (_, i) => `<input id="num${i + 1}" type="hidden">`).join('')}
     <div class="lotto720_select_number_wrapper">${Array.from(ticket.number, (digit) => `<button class="numsgroup num${digit}" onclick="choose('${digit}')">${digit}</button>`).join('')}</div>
     <form id="frm"><input name="BUY_NO" type="hidden"><input name="BUY_CNT" type="hidden"><input id="curpay" type="hidden"></form>
     <button class="lotto720_btn_confirm_number" onclick="verify()">Verify</button>
+    <div id="lotto720_popup_recomand" hidden>Already sold</div>
     <button class="lotto720_btn_pay" onclick="prepare()">Confirm</button>
     <div id="lotto720_popup_confirm" hidden><button class="btn_blue" onclick="submitFixture()">Submit</button></div>
     <input id="orderNo" type="hidden">
@@ -132,7 +136,15 @@ function pensionFixture(outcome: 'closed' | 'number-only' | 'success' | 'wrong-p
         digits += value;
         document.querySelector('#num' + digits.length).value = value;
       }
+      function chooseAuto() {
+        digits = '${autoTicket.number}';
+        document.querySelector('#selnum').value = digits;
+        document.querySelector('#set_type').value = scenario === 'automatic-all' ? 'SA' : 'S';
+        document.querySelector('#buytype').value = 'A';
+        document.querySelector('#auto_process').value = 'Y';
+      }
       function verify() {
+        if (scenario === 'sold-out') { document.querySelector('#lotto720_popup_recomand').hidden = false; return; }
         document.querySelector('[name=BUY_NO]').value = '1' + digits;
         document.querySelector('[name=BUY_CNT]').value = '1';
         document.querySelector('#curpay').value = scenario === 'wrong-price' ? '2000' : '1000';
@@ -145,6 +157,7 @@ function pensionFixture(outcome: 'closed' | 'number-only' | 'success' | 'wrong-p
         await recordFixtureSubmission('pension');
         document.querySelector('#orderNo').value = 'created-only';
         if (scenario === 'number-only') { parent.close(); return; }
+        document.querySelector('.saleTicket li').textContent = '1조' + digits;
         document.querySelector('#lotto720_popup_pay').hidden = false;
       }
     </script>`;
@@ -179,13 +192,30 @@ test('purchase browser fixtures isolate both windows and never treat an order nu
     });
 
     const page = await context.newPage();
-    const run = () => runPurchaseBatch(['lotto', 'pension'], (product, stage) =>
-      withPurchaseWindow(page, product, (frame, allow, check) => product === 'lotto'
-        ? buyLottoOnScreen(frame, [numbers], 1250, stage, check)
-        : buyPensionOnScreen(frame, ticket, 341, stage, allow, check)));
+    let actualTicket: typeof ticket | undefined;
+    const run = (selection: PensionSelection = { mode: 'fixed', ticket }) => runPurchaseBatch(['lotto', 'pension'], (product, stage) =>
+      withPurchaseWindow(page, product, async (frame, allow, check) => {
+        if (product === 'lotto') return buyLottoOnScreen(frame, [numbers], 1250, stage, check);
+        const confirmed = await buyPensionOnScreen(frame, selection, 341, stage, allow, check);
+        actualTicket = confirmed.ticket;
+        return confirmed.receiptId;
+      }));
     assert.deepEqual(await run(), { lotto: 'fixture-lotto', pension: 'fixture-pension' });
     assert.deepEqual(submissions.splice(0), ['lotto', 'pension']);
+    assert.deepEqual(actualTicket, ticket);
     assert.equal(context.pages().length, 1);
+
+    assert.deepEqual(await run({ mode: 'random', group: 1 }), { lotto: 'fixture-lotto', pension: 'fixture-pension' });
+    assert.deepEqual(actualTicket, autoTicket);
+    assert.deepEqual(submissions.splice(0), ['lotto', 'pension']);
+
+    outcome = 'automatic-all';
+    await assert.rejects(run({ mode: 'random', group: 1 }), /automatic selection did not return a valid single ticket/);
+    assert.deepEqual(submissions.splice(0), ['lotto']);
+
+    outcome = 'sold-out';
+    await assert.rejects(run(), /number is already sold; no recommended number will be selected/);
+    assert.deepEqual(submissions.splice(0), ['lotto']);
 
     outcome = 'closed';
     await assert.rejects(run(), /stage=selection lotto=confirmed pension=not-submitted.*Fixture session ended/);

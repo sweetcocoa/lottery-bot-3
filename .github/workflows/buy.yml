@@ -35,6 +35,11 @@ on:
         required: false
         default: false
         type: boolean
+      check_pension_selection:
+        description: Verify pension number selection in diagnose mode without payment or submission
+        required: false
+        default: false
+        type: boolean
       diagnostic_runner:
         description: Runner used only in diagnose mode
         type: choice
@@ -74,7 +79,7 @@ jobs:
         run: npm ci --no-fund --no-audit
 
       - name: Verify system Chrome
-        if: ${{ github.event_name == 'schedule' || inputs.mode == 'smoke' || inputs.mode == 'live' || (inputs.mode == 'diagnose' && inputs.check_screens) }}
+        if: ${{ github.event_name == 'schedule' || inputs.mode == 'smoke' || inputs.mode == 'live' || (inputs.mode == 'diagnose' && (inputs.check_screens || inputs.check_pension_selection)) }}
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             google-chrome --version
@@ -102,6 +107,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ''
           TELEGRAM_CHAT_ID: ''
           BUY_CHECK_SCREENS: ${{ inputs.check_screens }}
+          BUY_CHECK_PENSION_SELECTION: ${{ inputs.check_pension_selection }}
         timeout-minutes: 12
         run: |
           set -o pipefail
