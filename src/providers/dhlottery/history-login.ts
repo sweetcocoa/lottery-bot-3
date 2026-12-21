@@ -1,10 +1,11 @@
 import { constants, createPublicKey, publicEncrypt } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
+import timers from 'node:timers/promises';
 import type { APIResponse } from 'playwright';
 
 export const HISTORY_ORIGIN = 'https://www.dhlottery.co.kr';
-const REQUEST_TIMEOUT_MS = 15000;
-const READ_ATTEMPTS = 2;
+const LOGIN_SUBMISSION_TIMEOUT_MS = 30000;
+const READ_TIMEOUTS_MS = [15000, 30000, 45000, 45000];
+const READ_BACKOFF_MS = [1000, 4000, 10000];
 
 type HistoryResponse = Pick<APIResponse, 'dispose' | 'headers' | 'json' | 'ok' | 'status' | 'text'>;
 type ReadOptions = { maxRedirects?: number; headers?: Record<string, string> };
@@ -18,11 +19,12 @@ interface HistoryRequest {
   }): Promise<HistoryResponse>;
 }
 
-function isTransientReadError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
+function transientConnectionReason(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
   const message = error.message.split('\n', 1)[0];
-  return error.name === 'TimeoutError'
-    || /\b(?:Timeout \d+ms exceeded|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED)\b/i.test(message);
+  if (error.name === 'TimeoutError' || /\bTimeout \d+ms exceeded\b/i.test(message)) return 'timeout';
+  // Only report known network error codes, never request details or credentials.
+  return message.match(/\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|EPIPE|ENETUNREACH|EHOSTUNREACH)\b/i)?.[0].toUpperCase();
 }
 
 export async function getHistoryPage(
@@ -31,30 +33,36 @@ export async function getHistoryPage(
   stage: string,
   options: ReadOptions = {},
 ): Promise<HistoryResponse> {
-  for (let attempt = 1; ; attempt += 1) {
-    let response: HistoryResponse;
+  const started = Date.now();
+  for (const [index, timeout] of READ_TIMEOUTS_MS.entries()) {
+    const attempt = index + 1;
+    const attemptLabel = `${attempt}/${READ_TIMEOUTS_MS.length}`;
+    let response: HistoryResponse | undefined;
+    let reason = 'request failed';
     try {
-      response = await request.get(`${HISTORY_ORIGIN}${path}`, { ...options, timeout: REQUEST_TIMEOUT_MS });
+      response = await request.get(`${HISTORY_ORIGIN}${path}`, { ...options, timeout });
     } catch (error) {
-      const transient = isTransientReadError(error);
-      if (!transient || attempt === READ_ATTEMPTS) {
-        const reason = transient ? 'timeout or connection failure' : 'request failed';
-        throw new Error(`Dhlottery ${stage} failed (attempt ${attempt}/${READ_ATTEMPTS}): ${reason}`);
+      const transient = transientConnectionReason(error);
+      if (!transient) {
+        throw new Error(`Dhlottery ${stage} failed (attempt ${attemptLabel}): request failed`);
       }
-      console.warn(`Dhlottery ${stage}: temporary connection error; retrying (${attempt}/${READ_ATTEMPTS})`);
-      await delay(750);
-      continue;
+      reason = transient;
     }
-
-    const status = response.status();
-    if (![408, 502, 503, 504].includes(status)) return response;
-    await response.dispose();
-    if (attempt === READ_ATTEMPTS) {
-      throw new Error(`Dhlottery ${stage} failed (attempt ${attempt}/${READ_ATTEMPTS}): HTTP ${status}`);
+    if (response) {
+      const status = response.status();
+      if (![408, 502, 503, 504].includes(status)) return response;
+      await response.dispose();
+      reason = `HTTP ${status}`;
     }
-    console.warn(`Dhlottery ${stage}: HTTP ${status}; retrying (${attempt}/${READ_ATTEMPTS})`);
-    await delay(750);
+    const elapsed = Math.round((Date.now() - started) / 1000);
+    const backoff = READ_BACKOFF_MS[index];
+    if (backoff === undefined) {
+      throw new Error(`Dhlottery ${stage} failed (attempt ${attemptLabel}, elapsed ${elapsed}s): ${reason}`);
+    }
+    console.warn(`Dhlottery ${stage}: ${reason} (attempt ${attemptLabel}, elapsed ${elapsed}s); retrying in ${backoff / 1000}s`);
+    await timers.setTimeout(backoff);
   }
+  throw new Error(`Dhlottery ${stage} exhausted its read attempts`);
 }
 
 interface RsaModulusResponse {
@@ -97,11 +105,11 @@ export async function loginForHistory(request: HistoryRequest, username: string,
       form,
       maxRedirects: 0,
       headers: { origin: HISTORY_ORIGIN, referer: `${HISTORY_ORIGIN}/login` },
-      timeout: REQUEST_TIMEOUT_MS,
+      timeout: LOGIN_SUBMISSION_TIMEOUT_MS,
     });
   } catch (error) {
     // Playwright can include request details in its errors. Keep the login form out of diagnostics.
-    const reason = isTransientReadError(error) ? 'timeout or connection failure' : 'request failed';
+    const reason = transientConnectionReason(error) ?? 'request failed';
     throw new Error(`Dhlottery history login submission failed: ${reason}`);
   }
   const location = loginResponse.headers().location ?? '';

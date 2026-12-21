@@ -1,0 +1,33 @@
+name: Purchase and Results Tests
+
+on:
+  push:
+    paths:
+      - '.github/workflows/**'
+      - 'src/**'
+      - 'tests/**'
+      - 'config/**'
+      - 'package*.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      RUN_PURCHASE_FIXTURES: '1'
+      PLAYWRIGHT_CHROMIUM_CHANNEL: chrome
+      TZ: Asia/Seoul
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-fund --no-audit
+      - run: google-chrome --version
+      - run: npm test
+      - run: node --experimental-strip-types src/cli.ts buy --mode=dry-run

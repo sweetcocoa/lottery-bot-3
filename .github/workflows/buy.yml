@@ -88,6 +88,7 @@ jobs:
       - name: Run buy command
         id: run_buy
         if: ${{ github.event_name == 'schedule' || inputs.mode != 'diagnose' }}
+        timeout-minutes: 12
         run: |
           set -o pipefail
           node --experimental-strip-types src/cli.ts buy \
@@ -101,7 +102,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ''
           TELEGRAM_CHAT_ID: ''
           BUY_CHECK_SCREENS: ${{ inputs.check_screens }}
-        timeout-minutes: 5
+        timeout-minutes: 12
         run: |
           set -o pipefail
           node --experimental-strip-types src/scripts/diagnose-buy.ts 2>&1 | tee artifacts/diagnostics/buy-diagnose.log

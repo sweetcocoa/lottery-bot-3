@@ -1,8 +1,8 @@
-import { request } from 'playwright';
 import type { AppConfig } from '../../config/schema.ts';
 import type { PurchaseRecord } from '../../core/purchase-record.ts';
 import type { LottoTicket, PensionTicket } from '../../core/random-picks.ts';
 import { loginForHistory } from './history-login.ts';
+import { createHistorySession } from './session.ts';
 import { createLedgerReader, ledgerDates, readLedgerEntries, type LedgerRead } from './ledger-client.ts';
 
 interface DrawWeek {
@@ -16,7 +16,7 @@ export async function loadWeeklyPurchaseRecord(input: DrawWeek & {
   password: string;
   config: AppConfig;
 }): Promise<PurchaseRecord> {
-  const session = await request.newContext({ extraHTTPHeaders: { 'Accept-Language': 'ko-KR,ko;q=0.9' } });
+  const session = await createHistorySession();
   let stage = 'authentication';
   try {
     await loginForHistory(session, input.username, input.password);

@@ -1,11 +1,11 @@
 import { mkdir, writeFile } from 'node:fs/promises';
-import type { APIRequestContext } from 'playwright';
+import type { APIRequestContext, Page } from 'playwright';
 import type { LottoTicket, PensionTicket } from '../../core/random-picks.ts';
 import { loginForHistory } from './history-login.ts';
 import { runPurchaseBatch, type PurchaseProduct } from './purchase-run.ts';
 import { buyLottoOnScreen, buyPensionOnScreen } from './purchase-screen.ts';
 import { withPurchaseWindow } from './purchase-window.ts';
-import { createBrowserSession } from './session.ts';
+import { createBrowserSession, createHistorySession } from './session.ts';
 
 interface BrowserInput {
   username: string;
@@ -21,10 +21,13 @@ export interface BrowserArtifacts {
 
 export class BrowserDhlotteryProvider {
   async smoke(input: BrowserInput, beforeScreens?: (request: APIRequestContext) => Promise<void>): Promise<BrowserArtifacts> {
-    return runBrowserFlow('smoke', input, async ({ page, request }) => {
+    return runBrowserFlow('smoke', input, async ({ request, openPage }) => {
       if (beforeScreens) await beforeScreens(request);
       const details = [`mode=smoke`, `week=${input.week}`];
-      for (const product of requestedProducts(input)) {
+      const products = requestedProducts(input);
+      if (products.length === 0) return { details };
+      const page = await openPage();
+      for (const product of products) {
         await withPurchaseWindow(page, product, async () => undefined).catch((error) => {
           throw new Error(`Could not open ${product} purchase screen: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         });
@@ -43,9 +46,12 @@ export class BrowserDhlotteryProvider {
     if (input.lottoTickets.length > 5 || input.pensionTickets.length > 1) {
       throw new Error('Requested purchase count exceeds the configured product limits');
     }
-    return runBrowserFlow('purchase', input, async ({ page, request }) => {
+    return runBrowserFlow('purchase', input, async ({ request, openPage }) => {
       const selection = { ...input, ...await prepare(request) };
-      const receipts = await runPurchaseBatch(requestedProducts(selection), (product, setStage) =>
+      const products = requestedProducts(selection);
+      if (products.length === 0) return { receipts: {}, details: [`mode=live`, `week=${input.week}`, 'purchase=skipped'] };
+      const page = await openPage();
+      const receipts = await runPurchaseBatch(products, (product, setStage) =>
         withPurchaseWindow(page, product, (frame, allowConfirmation, checkDialog) => product === 'lotto'
           ? buyLottoOnScreen(frame, selection.lottoTickets, input.lottoRound, setStage, checkDialog)
           : buyPensionOnScreen(frame, selection.pensionTickets[0], input.pensionRound, setStage, allowConfirmation, checkDialog)));
@@ -67,18 +73,25 @@ function requestedProducts(input: BrowserInput): PurchaseProduct[] {
 async function runBrowserFlow<T extends { details: string[] }>(
   mode: 'smoke' | 'purchase',
   input: BrowserInput,
-  action: (session: Pick<Awaited<ReturnType<typeof createBrowserSession>>, 'page'> & { request: APIRequestContext }) => Promise<T>,
+  action: (session: { request: APIRequestContext; openPage: () => Promise<Page> }) => Promise<T>,
 ): Promise<BrowserArtifacts & Omit<T, 'details'>> {
   await mkdir('artifacts/diagnostics', { recursive: true });
-  const { browser, context, page } = await createBrowserSession();
+  const request = await createHistorySession({ forPurchase: true });
+  let browserSession: Awaited<ReturnType<typeof createBrowserSession>> | undefined;
   const diagnosticsPath = `artifacts/diagnostics/browser-${mode}-${input.week}.txt`;
 
   let stage = 'authentication';
   try {
-    // BrowserContext.request and the purchase pages share the session cookies.
-    await loginForHistory(context.request, input.username, input.password);
-    stage = 'preflight or purchase screens';
-    const { details, ...result } = await action({ page, request: context.request });
+    await loginForHistory(request, input.username, input.password);
+    stage = 'preflight';
+    const { details, ...result } = await action({ request, openPage: async () => {
+      if (browserSession) throw new Error('Purchase browser already opened');
+      stage = 'browser launch';
+      // Transfer the verified session after preflight, without logging in a second time.
+      browserSession = await createBrowserSession(await request.storageState());
+      stage = 'purchase screens';
+      return browserSession.page;
+    } });
     await writeDiagnostics(diagnosticsPath, details).catch(() => console.warn('Could not save purchase diagnostics'));
     return { ...result, diagnosticsPath };
   } catch (error) {
@@ -86,12 +99,13 @@ async function runBrowserFlow<T extends { details: string[] }>(
       `mode=${mode}`,
       `week=${input.week}`,
       `stage=${stage}`,
-      `pageClosed=${page.isClosed()}`,
+      `browserOpened=${Boolean(browserSession)}`,
       `error=${error instanceof Error ? error.message : String(error)}`,
     ]).catch(() => console.warn('Could not save purchase failure diagnostics'));
     throw error;
   } finally {
-    await browser.close().catch(() => console.warn('Could not close purchase browser'));
+    if (browserSession) await browserSession.browser.close().catch(() => console.warn('Could not close purchase browser'));
+    await request.dispose().catch(() => console.warn('Could not close purchase history session'));
   }
 }
 

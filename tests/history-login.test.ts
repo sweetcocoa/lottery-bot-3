@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { constants, generateKeyPairSync, privateDecrypt } from 'node:crypto';
-import { loginForHistory } from '../src/providers/dhlottery/history-login.ts';
+import { getHistoryPage, loginForHistory } from '../src/providers/dhlottery/history-login.ts';
 
 function response(status: number, body: unknown, location?: string) {
   return {
@@ -13,6 +13,65 @@ function response(status: number, body: unknown, location?: string) {
     dispose: async () => undefined,
   };
 }
+
+test('history reads survive more than two transient failures with bounded backoff', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const timeouts: number[] = [];
+  let disposed = false;
+  const busy = { ...response(503, ''), dispose: async () => { disposed = true; } };
+  const request = {
+    get: async (_url: string, { timeout }: { timeout: number }) => {
+      timeouts.push(timeout);
+      if (timeouts.length === 1) throw new Error('apiRequestContext.get: Timeout 15000ms exceeded.');
+      if (timeouts.length === 2) throw new Error('apiRequestContext.get: connect ETIMEDOUT');
+      if (timeouts.length === 3) return busy;
+      return response(200, 'ok');
+    },
+  };
+  const read = getHistoryPage(request, '/login', 'history login page');
+  for (const backoff of [1000, 4000, 10000]) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(backoff);
+  }
+  assert.equal((await read).status(), 200);
+  assert.deepEqual(timeouts, [15000, 30000, 45000, 45000]);
+  assert.equal(disposed, true);
+});
+
+test('history reads stop after four transient failures without leaking request details', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let calls = 0;
+  const read = getHistoryPage({ get: async () => {
+    calls += 1;
+    throw new Error('apiRequestContext.get: ECONNRESET\nCookie: private');
+  } }, '/login', 'history login page');
+  const rejection = assert.rejects(read, (error: Error) => {
+    assert.match(error.message, /attempt 4\/4.*ECONNRESET/);
+    assert.doesNotMatch(error.message, /Cookie|private/);
+    return true;
+  });
+  for (const backoff of [1000, 4000, 10000]) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(backoff);
+  }
+  await rejection;
+  assert.equal(calls, 4);
+});
+
+test('history reads do not retry permanent or unclassified failures', async () => {
+  let calls = 0;
+  const denied = await getHistoryPage({ get: async () => {
+    calls += 1;
+    return response(403, 'denied');
+  } }, '/login', 'history login page');
+  assert.equal(denied.status(), 403);
+  assert.equal(calls, 1);
+  await assert.rejects(getHistoryPage({ get: async () => {
+    calls += 1;
+    throw new Error('request disposed');
+  } }, '/login', 'history login page'), /attempt 1\/4.*request failed/);
+  assert.equal(calls, 2);
+});
 
 test('login verifies the authenticated session even when the redirect is still under /login', async () => {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });

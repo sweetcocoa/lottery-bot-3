@@ -1,12 +1,58 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { chromium } from 'playwright';
 import { buyLottoOnScreen, buyPensionOnScreen } from '../src/providers/dhlottery/purchase-screen.ts';
 import { runPurchaseBatch } from '../src/providers/dhlottery/purchase-run.ts';
 import { withPurchaseWindow } from '../src/providers/dhlottery/purchase-window.ts';
+import { createBrowserSession, createHistorySession } from '../src/providers/dhlottery/session.ts';
 
 const numbers = [1, 3, 5, 7, 9, 11];
 const ticket = { group: 1, number: '012345' };
+
+test('authenticated HTTP cookies and user agent are carried into checkout without a second login', {
+  skip: process.env.RUN_PURCHASE_FIXTURES !== '1', timeout: 30000,
+}, async () => {
+  let loginAgent: string | undefined;
+  let loginCalls = 0;
+  const server = createServer((req, res) => {
+    if (req.url === '/login') {
+      loginCalls += 1;
+      loginAgent = req.headers['user-agent'];
+      res.setHeader('Set-Cookie', 'fixture-session=verified; Path=/; HttpOnly');
+      res.end('Logged in');
+    } else if (req.url === '/checkout') {
+      const authenticated = req.headers.cookie?.includes('fixture-session=verified') && req.headers['user-agent'] === loginAgent;
+      res.writeHead(authenticated ? 200 : 401, { 'Content-Type': 'text/plain' });
+      res.end(authenticated ? 'Authenticated' : 'Unauthorized');
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const origin = `http://127.0.0.1:${address.port}`;
+  const request = await createHistorySession({ forPurchase: true });
+  try {
+    assert.equal((await request.get(`${origin}/login`)).status(), 200);
+    const executablePath = process.env.PURCHASE_FIXTURE_CHROME;
+    const session = await createBrowserSession(await request.storageState(), executablePath ? { executablePath } : { channel: 'chrome' });
+    try {
+      assert.equal((await session.page.goto(`${origin}/checkout`))?.status(), 200);
+      assert.equal(await session.page.locator('body').innerText(), 'Authenticated');
+      assert.equal(loginCalls, 1);
+    } finally {
+      await session.browser.close();
+    }
+  } finally {
+    await request.dispose();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
 
 function lottoFixture(): string {
   return `<meta charset="utf-8">

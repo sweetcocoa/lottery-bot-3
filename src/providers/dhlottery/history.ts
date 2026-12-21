@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
-import { request, type APIRequestContext } from 'playwright';
+import type { APIRequestContext } from 'playwright';
 import { loginForHistory } from './history-login.ts';
+import { createHistorySession } from './session.ts';
 import { createLedgerReader, ledgerDates, readLedgerEntries, type LedgerRead } from './ledger-client.ts';
 import { fetchLottoResult, fetchPensionResult, isResultNotPublishedError } from '../results/fetcher.ts';
 
@@ -21,7 +22,7 @@ export class DhlotteryHistoryProvider {
     username: string;
     password: string;
   }): Promise<UnsettledPurchasePresence> {
-    const session = await request.newContext({ extraHTTPHeaders: { 'Accept-Language': 'ko-KR,ko;q=0.9' } });
+    const session = await createHistorySession();
     try {
       await loginForHistory(session, input.username, input.password);
       return await readUnsettledPurchasePresence(session, input);
