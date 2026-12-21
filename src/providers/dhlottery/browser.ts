@@ -32,6 +32,7 @@ export class BrowserDhlotteryProvider {
           throw new Error(`Could not open ${product} purchase screen: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         });
         details.push(`${product}Ready=true`);
+        console.log(`Read-only ${product} purchase screen opened`);
       }
       return { details };
     });

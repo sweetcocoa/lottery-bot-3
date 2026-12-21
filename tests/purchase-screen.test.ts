@@ -2,14 +2,44 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { chromium } from 'playwright';
+import { chromium, errors } from 'playwright';
 import { buyLottoOnScreen, buyPensionOnScreen } from '../src/providers/dhlottery/purchase-screen.ts';
 import { runPurchaseBatch } from '../src/providers/dhlottery/purchase-run.ts';
-import { withPurchaseWindow } from '../src/providers/dhlottery/purchase-window.ts';
+import { openPurchaseIntro, withPurchaseWindow } from '../src/providers/dhlottery/purchase-window.ts';
 import { createBrowserSession, createHistorySession } from '../src/providers/dhlottery/session.ts';
 
 const numbers = [1, 3, 5, 7, 9, 11];
 const ticket = { group: 1, number: '012345' };
+
+test('pension intro retries navigation timeouts before clicking any purchase control', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const timeouts: number[] = [];
+  const opened = openPurchaseIntro({ goto: async (url, { timeout }) => {
+    assert.equal(url, 'https://www.dhlottery.co.kr/pt720/intro');
+    timeouts.push(timeout);
+    if (timeouts.length === 1) throw new errors.TimeoutError('page.goto: Timeout 20000ms exceeded.');
+    if (timeouts.length === 2) return { ok: () => false, status: () => 503 };
+    return { ok: () => true, status: () => 200 };
+  } }, 'pension', () => undefined);
+  for (const backoff of [1000, 4000]) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(backoff);
+  }
+  await opened;
+  assert.deepEqual(timeouts, [20000, 35000, 45000]);
+});
+
+test('purchase intro never retries site dialogs or permanent HTTP failures', async () => {
+  let calls = 0;
+  const page = { goto: async () => {
+    calls += 1;
+    return { ok: () => false, status: () => 403 };
+  } };
+  await assert.rejects(openPurchaseIntro(page, 'lotto', () => undefined), /HTTP 403/);
+  assert.equal(calls, 1);
+  await assert.rejects(openPurchaseIntro(page, 'lotto', () => { throw new Error('Site message: unavailable'); }), /Site message/);
+  assert.equal(calls, 1);
+});
 
 test('authenticated HTTP cookies and user agent are carried into checkout without a second login', {
   skip: process.env.RUN_PURCHASE_FIXTURES !== '1', timeout: 30000,

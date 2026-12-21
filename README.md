@@ -124,6 +124,7 @@ node --experimental-strip-types src/cli.ts summarize --mode=live
 - 실제 구매의 사전 조회는 결과 확인과 같은 HTTP 구매내역을 읽는다. 구매가 필요할 때만 브라우저를 시작하고 검증된 인증 쿠키를 전달한다.
 - `live`만 실제 번호 선택과 구매 확정을 수행한다.
 - 실제 구매는 상품별 창에서 회차, 선택 번호, 결제 금액을 검증한다. 연금복권 추천 번호로 바꾸지 않는다.
+- 구매 안내 페이지 이동은 번호 선택이나 구매 버튼 클릭 전에만 일시적 연결 오류로 최대 3회 시도한다. 구매 버튼 클릭과 최종 제출은 반복하지 않는다.
 - 최종 제출 후 영수증이 확인되지 않으면 재제출 없이 `unconfirmed`로 중단한다. 이 경우 계정 구매내역을 확인하기 전에는 다시 실행하지 않는다.
 - 구매 화면 회귀 테스트는 `RUN_PURCHASE_FIXTURES=1 node --experimental-strip-types --test tests/purchase-screen.test.ts`로 실행할 수 있다. 이 테스트는 Chrome에서 모의 화면만 열고 외부 요청을 차단한다.
 - GitHub 구매 환경에 맞춰 검증하려면 러너와 같은 Node/npm을 `PATH`에 두고 `sh scripts/local/buy-ci-fixtures.sh`를 실행한다. `PURCHASE_FIXTURE_CHROME`으로 러너와 같은 Chrome 바이너리를 지정할 수 있다. 계정과 알림 환경변수를 제거한 뒤 모의 브라우저 테스트와 dry-run만 수행한다.
